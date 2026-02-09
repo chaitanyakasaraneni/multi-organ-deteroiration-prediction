@@ -77,3 +77,4 @@ Chaitanya Krishna Kasaraneni, Sarmista Thalapaneni
 
 ## License
 Research use only. Patent pending.
+Indian Patent Application Number: `202541133409`
