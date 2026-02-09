@@ -1,3 +1,10 @@
+# other files to ignore
+*.zip
+data/
+PAPER_OUTLINE.md
+PATENT_CODE_MAPPING.md
+QUICK_START.md
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
