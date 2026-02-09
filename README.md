@@ -76,4 +76,4 @@ multi_organ_prediction/
 Chaitanya Krishna Kasaraneni, Sarmista Thalapaneni
 
 ## License
-Research use only. Patent pending.
+Research use only. A patent application has been filed and is currently published under Indian Patent Application No. `202541133409`.
