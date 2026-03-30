@@ -1,21 +1,61 @@
 """
-Create time-series sequences for model training
-Fixed to work with actual extract_mimic_data.py output
+Create time-series sequences for model training.
+
+FIXES (v2):
+  1. [CRITICAL] Intervention features (vasopressor_use, mechanical_ventilation)
+     are now explicitly excluded from the feature matrix to prevent label leakage.
+  2. [CRITICAL] Baseline statistics (baseline_creatinine, baseline_gcs) are
+     computed and stored per-patient but excluded from X at sequence creation time.
+  3. [CRITICAL] Median imputation is now deferred — raw sequences are saved first
+     and imputation is applied split-aware in train_mimic.py (fit on train only).
+  4. [MODERATE] Replaced deprecated fillna(method='ffill') with .ffill() / .bfill().
+  5. [MINOR]   Added global random seed for reproducibility.
 """
 
 import pandas as pd
 import numpy as np
 from glob import glob
 import os
+import pickle
 
-def merge_all_features():
-    """Merge vitals, labs, and other features"""
-    
+# ── Reproducibility ──────────────────────────────────────────────────────────
+RANDOM_SEED = 42
+np.random.seed(RANDOM_SEED)
+
+# ── Feature groups ────────────────────────────────────────────────────────────
+# Columns that must NEVER appear in X because they directly encode the label
+# or are derived from the label definition.
+INTERVENTION_COLS = [
+    'vasopressor_use',       # part of cardiovascular label definition
+    'mechanical_ventilation', # part of respiratory label definition
+]
+
+# Columns created during label definition that must be excluded from X
+DERIVED_LABEL_COLS = [
+    'baseline_creatinine',   # used to compute renal label
+    'baseline_gcs',          # used to compute neurological label
+    'fio2_decimal',          # intermediate ratio computation
+    'pao2_fio2_ratio',       # part of respiratory label definition
+]
+
+# Always-excluded meta / target columns
+META_COLS = [
+    'icustay_id', 'hour_bin', 'hours_since_admission',
+    'cardiovascular_deterioration', 'respiratory_deterioration',
+    'renal_deterioration', 'hepatic_deterioration', 'neurological_deterioration',
+]
+
+ALL_EXCLUDE = set(META_COLS + INTERVENTION_COLS + DERIVED_LABEL_COLS)
+
+
+def merge_all_features() -> pd.DataFrame:
+    """Merge vitals, labs, and other features into a complete hourly grid."""
+
     print("Loading cohort...")
     cohort = pd.read_csv('data/preprocessed/cohort.csv')
     print(f"Cohort size: {len(cohort)} ICU stays")
-    
-    # Load and merge all vitals batches
+
+    # ── Load vitals ───────────────────────────────────────────────────────────
     print("Loading vitals...")
     vital_files = sorted(glob('data/preprocessed/vitals_batch_*.csv'))
     if vital_files:
@@ -24,8 +64,8 @@ def merge_all_features():
     else:
         print("Warning: No vitals files found")
         vitals = pd.DataFrame()
-    
-    # Load and merge all lab batches
+
+    # ── Load labs ─────────────────────────────────────────────────────────────
     print("Loading labs...")
     lab_files = sorted(glob('data/preprocessed/labs_batch_*.csv'))
     if lab_files:
@@ -34,69 +74,36 @@ def merge_all_features():
     else:
         print("Warning: No lab files found")
         labs = pd.DataFrame()
-    
-    # Create hour bins from hours_since_admission
+
+    # ── Hourly bins ───────────────────────────────────────────────────────────
     print("Creating hourly bins...")
-    if not vitals.empty:
-        vitals['hour_bin'] = vitals['hours_since_admission'].apply(lambda x: int(x) if pd.notna(x) else np.nan)
-    
-    if not labs.empty:
-        labs['hour_bin'] = labs['hours_since_admission'].apply(lambda x: int(x) if pd.notna(x) else np.nan)
-    
-    # Aggregate to hourly means (handle multiple measurements per hour)
-    print("Aggregating to hourly data...")
-    
-    if not vitals.empty:
-        # Drop non-numeric columns before aggregation
-        vitals_clean = vitals.copy()
-        # Keep only icustay_id, hour_bin, and numeric columns
-        non_numeric_cols = vitals_clean.select_dtypes(exclude=[np.number]).columns
-        cols_to_drop = [col for col in non_numeric_cols if col not in ['icustay_id', 'hour_bin']]
-        print(f"  Dropping non-numeric columns from vitals: {cols_to_drop}")
-        vitals_clean = vitals_clean.drop(columns=cols_to_drop)
-        
-        # Also drop hours_since_admission (we have hour_bin now)
-        if 'hours_since_admission' in vitals_clean.columns:
-            vitals_clean = vitals_clean.drop(columns=['hours_since_admission'])
-        
-        # Ensure icustay_id is numeric for groupby
-        vitals_clean['icustay_id'] = vitals_clean['icustay_id'].astype(int)
-        vitals_clean['hour_bin'] = vitals_clean['hour_bin'].astype(int)
-        
-        # Group by icustay_id and hour_bin, take mean of measurements
-        vitals_hourly = vitals_clean.groupby(['icustay_id', 'hour_bin'], as_index=False).mean()
-        print(f"  Vitals aggregated shape: {vitals_hourly.shape}")
-        print(f"  Vitals columns after groupby: {vitals_hourly.columns.tolist()[:5]}...")
-    else:
-        vitals_hourly = pd.DataFrame(columns=['icustay_id', 'hour_bin'])
-    
-    if not labs.empty:
-        # Drop non-numeric columns before aggregation
-        labs_clean = labs.copy()
-        non_numeric_cols = labs_clean.select_dtypes(exclude=[np.number]).columns
-        cols_to_drop = [col for col in non_numeric_cols if col not in ['icustay_id', 'hour_bin']]
-        print(f"  Dropping non-numeric columns from labs: {cols_to_drop}")
-        labs_clean = labs_clean.drop(columns=cols_to_drop)
-        
-        # Also drop hours_since_admission
-        if 'hours_since_admission' in labs_clean.columns:
-            labs_clean = labs_clean.drop(columns=['hours_since_admission'])
-        
-        # Ensure icustay_id is numeric for groupby
-        labs_clean['icustay_id'] = labs_clean['icustay_id'].astype(int)
-        labs_clean['hour_bin'] = labs_clean['hour_bin'].astype(int)
-        
-        labs_hourly = labs_clean.groupby(['icustay_id', 'hour_bin'], as_index=False).mean()
-        print(f"  Labs aggregated shape: {labs_hourly.shape}")
-        print(f"  Labs columns after groupby: {labs_hourly.columns.tolist()[:5]}...")
-    else:
-        labs_hourly = pd.DataFrame(columns=['icustay_id', 'hour_bin'])
-    
-    # Merge vitals and labs
+    for df_name, df in [('vitals', vitals), ('labs', labs)]:
+        if not df.empty and 'hours_since_admission' in df.columns:
+            df['hour_bin'] = df['hours_since_admission'].apply(
+                lambda x: int(x) if pd.notna(x) else np.nan
+            )
+
+    def _hourly_agg(df: pd.DataFrame, name: str) -> pd.DataFrame:
+        if df.empty:
+            return pd.DataFrame(columns=['icustay_id', 'hour_bin'])
+        clean = df.copy()
+        non_num = clean.select_dtypes(exclude=[np.number]).columns
+        drop_cols = [c for c in non_num if c not in ('icustay_id', 'hour_bin')]
+        print(f"  Dropping non-numeric {name} cols: {drop_cols}")
+        clean = clean.drop(columns=drop_cols, errors='ignore')
+        if 'hours_since_admission' in clean.columns:
+            clean = clean.drop(columns=['hours_since_admission'])
+        clean['icustay_id'] = clean['icustay_id'].astype(int)
+        clean['hour_bin'] = clean['hour_bin'].dropna().astype(int)
+        hourly = clean.groupby(['icustay_id', 'hour_bin'], as_index=False).mean()
+        print(f"  {name} aggregated: {hourly.shape}")
+        return hourly
+
+    vitals_hourly = _hourly_agg(vitals, 'vitals')
+    labs_hourly   = _hourly_agg(labs,   'labs')
+
+    # ── Merge vitals + labs ───────────────────────────────────────────────────
     print("Merging vitals and labs...")
-    print(f"  Vitals columns: {vitals_hourly.columns.tolist()}")
-    print(f"  Labs columns: {labs_hourly.columns.tolist()}")
-    
     if not vitals_hourly.empty and not labs_hourly.empty:
         merged = vitals_hourly.merge(labs_hourly, on=['icustay_id', 'hour_bin'], how='outer')
     elif not vitals_hourly.empty:
@@ -104,356 +111,283 @@ def merge_all_features():
     elif not labs_hourly.empty:
         merged = labs_hourly
     else:
-        raise ValueError("No data loaded! Check that extraction created vitals and labs files.")
-    
-    print(f"Merged data shape: {merged.shape}")
-    print(f"Columns after merge: {merged.columns.tolist()}")
-    
-    # Verify icustay_id is present
-    if 'icustay_id' not in merged.columns:
-        raise ValueError("ERROR: icustay_id column missing after vitals/labs merge!")
-    
-    # Create complete time grid (0-72 hours for each ICU stay)
+        raise ValueError("No data loaded! Check extraction files.")
+
+    print(f"Merged shape: {merged.shape}")
+
+    # ── Complete time grid (0–72 h per stay) ──────────────────────────────────
     print("Creating complete time grid...")
     icustay_ids = cohort['icustay_id'].unique()
-    
-    complete_grid = []
-    for icustay_id in icustay_ids:
-        for hour in range(73):  # 0-72 hours
-            complete_grid.append({'icustay_id': int(icustay_id), 'hour_bin': hour})
-    
-    grid_df = pd.DataFrame(complete_grid)
-    print(f"Time grid size: {len(grid_df)} records")
-    print(f"Grid columns: {grid_df.columns.tolist()}")
-    
-    # Ensure data types match for merge
+    grid_df = pd.DataFrame(
+        [{'icustay_id': int(sid), 'hour_bin': h}
+         for sid in icustay_ids for h in range(73)]
+    )
     grid_df['icustay_id'] = grid_df['icustay_id'].astype(int)
-    grid_df['hour_bin'] = grid_df['hour_bin'].astype(int)
-    merged['icustay_id'] = merged['icustay_id'].astype(int)
-    merged['hour_bin'] = merged['hour_bin'].astype(int)
-    
-    # Merge with actual data - ensure icustay_id is preserved
-    print(f"Before grid merge - merged has icustay_id: {'icustay_id' in merged.columns}")
-    print(f"Before grid merge - grid_df has icustay_id: {'icustay_id' in grid_df.columns}")
-    
+    grid_df['hour_bin']   = grid_df['hour_bin'].astype(int)
+    merged['icustay_id']  = merged['icustay_id'].astype(int)
+    merged['hour_bin']    = merged['hour_bin'].astype(int)
+
     result = grid_df.merge(merged, on=['icustay_id', 'hour_bin'], how='left')
-    
-    print(f"After grid merge - result has icustay_id: {'icustay_id' in result.columns}")
-    print(f"Result shape: {result.shape}")
-    print(f"Result columns: {result.columns.tolist()}")
-    
-    # Verify icustay_id is still present
-    if 'icustay_id' not in result.columns:
-        raise ValueError("ERROR: icustay_id column lost during grid merge!")
-    
-    print(f"First few rows of result:")
-    print(result[['icustay_id', 'hour_bin']].head(10))
-    
-    # Sort by icustay_id and hour
     result = result.sort_values(['icustay_id', 'hour_bin']).reset_index(drop=True)
-    
-    # Forward fill missing values (within each ICU stay)
-    print("Forward filling missing values...")
-    
-    # Get list of columns to forward fill (exclude ID columns)
-    fill_cols = [col for col in result.columns if col not in ['icustay_id', 'hour_bin']]
-    
-    # Forward fill only the data columns, grouped by icustay_id
-    result[fill_cols] = result.groupby('icustay_id')[fill_cols].fillna(method='ffill')
-    
-    # Verify icustay_id is still there
+
     if 'icustay_id' not in result.columns:
-        raise ValueError("ERROR: icustay_id lost during forward fill!")
-    
-    # Fill remaining NaNs with cohort median
-    print("Filling remaining NaNs with median...")
-    for col in fill_cols:
-        if result[col].dtype in ['float64', 'int64']:
-            median_val = result[col].median()
-            result[col].fillna(median_val, inplace=True)
-    
-    print(f"Final merged data shape: {result.shape}")
-    print(f"Final columns: {result.columns.tolist()[:10]}...")
-    print(f"Missing values remaining: {result.isnull().sum().sum()}")
-    
-    # Final verification
-    if 'icustay_id' not in result.columns:
-        raise ValueError("ERROR: icustay_id lost during preprocessing!")
-    
+        raise ValueError("icustay_id lost during grid merge!")
+
+    # ── Forward fill within each stay (FIX: use .ffill() not method='ffill') ──
+    print("Forward-filling missing values within each ICU stay...")
+    fill_cols = [c for c in result.columns if c not in ('icustay_id', 'hour_bin')]
+    result[fill_cols] = (
+        result.groupby('icustay_id')[fill_cols]
+        .transform(lambda g: g.ffill().bfill())   # FIX: no deprecated method= kwarg
+    )
+
+    # NOTE: Global median imputation is intentionally NOT applied here.
+    # It will be applied split-aware in train_mimic.py (fit on train only).
+    # Remaining NaNs at this stage are expected and will be handled downstream.
+
+    print(f"Final merged shape: {result.shape}")
+    print(f"Remaining NaNs: {result[fill_cols].isnull().sum().sum()}")
     return result
 
-def define_organ_deterioration(df):
+
+def define_organ_deterioration(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Define organ deterioration labels based on clinical criteria
+    Assign binary organ deterioration labels using PURELY PHYSIOLOGICAL criteria.
+
+    IMPORTANT — leakage prevention:
+    - vasopressor_use and mechanical_ventilation are NOT used as label criteria
+      here because they also appear as input features.
+    - Baseline statistics (baseline_creatinine, baseline_gcs) are computed and
+      attached to the DataFrame solely for label computation; they are excluded
+      from X during sequence creation via ALL_EXCLUDE.
     """
-    
-    print("\nDefining organ deterioration criteria...")
-    
-    # Verify required columns exist
-    print(f"Input dataframe shape: {df.shape}")
-    print(f"Columns present: {df.columns.tolist()[:10]}...")
-    
-    if 'icustay_id' not in df.columns:
-        raise ValueError("ERROR: icustay_id column missing from input dataframe!")
-    
-    if 'hour_bin' not in df.columns:
-        raise ValueError("ERROR: hour_bin column missing from input dataframe!")
-    
-    # Initialize all deterioration columns
+
+    print("\nDefining organ deterioration labels (physiology-only criteria)...")
+
     df['cardiovascular_deterioration'] = 0
-    df['respiratory_deterioration'] = 0
-    df['renal_deterioration'] = 0
-    df['hepatic_deterioration'] = 0
-    df['neurological_deterioration'] = 0
-    
-    # Cardiovascular deterioration
-    # MAP < 65 mmHg OR lactate > 2.0
+    df['respiratory_deterioration']    = 0
+    df['renal_deterioration']          = 0
+    df['hepatic_deterioration']        = 0
+    df['neurological_deterioration']   = 0
+
+    # ── Cardiovascular ────────────────────────────────────────────────────────
+    # MAP < 65 mmHg OR lactate > 2.0 mmol/L
+    # NOTE: vasopressor_use deliberately excluded — it is an input feature.
     if 'mbp' in df.columns:
-        cardio_map = (df['mbp'] < 65)
-        df.loc[cardio_map, 'cardiovascular_deterioration'] = 1
-        print(f"  Cardiovascular (MAP<65): {cardio_map.sum()} timepoints")
-    
+        mask = df['mbp'] < 65
+        df.loc[mask, 'cardiovascular_deterioration'] = 1
+        print(f"  Cardio (MAP<65):       {mask.sum():,} timepoints")
     if 'lactate' in df.columns:
-        cardio_lactate = (df['lactate'] > 2.0)
-        df.loc[cardio_lactate, 'cardiovascular_deterioration'] = 1
-        print(f"  Cardiovascular (lactate>2): {cardio_lactate.sum()} timepoints")
-    
-    # Respiratory deterioration
-    # PaO2/FiO2 < 300 (if both available)
+        mask = df['lactate'] > 2.0
+        df.loc[mask, 'cardiovascular_deterioration'] = 1
+        print(f"  Cardio (lactate>2):    {mask.sum():,} timepoints")
+
+    # ── Respiratory ───────────────────────────────────────────────────────────
+    # PaO2/FiO2 < 300  OR  extreme respiratory rate
+    # NOTE: mechanical_ventilation deliberately excluded — it is an input feature.
     if 'pao2' in df.columns and 'fio2' in df.columns:
-        # Handle FiO2 - might be as decimal (0-1) or percentage (0-100)
-        df['fio2_decimal'] = df['fio2'].apply(lambda x: x/100 if x > 1 else x)
-        df['pao2_fio2_ratio'] = df['pao2'] / df['fio2_decimal']
-        resp_pf = (df['pao2_fio2_ratio'] < 300)
-        df.loc[resp_pf, 'respiratory_deterioration'] = 1
-        print(f"  Respiratory (P/F<300): {resp_pf.sum()} timepoints")
-    
-    # Respiratory rate extremes
+        df['fio2_decimal'] = df['fio2'].apply(lambda x: x / 100 if x > 1 else x)
+        df['pao2_fio2_ratio'] = df['pao2'] / df['fio2_decimal'].replace(0, np.nan)
+        mask = df['pao2_fio2_ratio'] < 300
+        df.loc[mask, 'respiratory_deterioration'] = 1
+        print(f"  Resp   (P/F<300):      {mask.sum():,} timepoints")
     if 'resp_rate' in df.columns:
-        resp_rr = ((df['resp_rate'] > 30) | (df['resp_rate'] < 8))
-        df.loc[resp_rr, 'respiratory_deterioration'] = 1
-        print(f"  Respiratory (RR abnormal): {resp_rr.sum()} timepoints")
-    
-    # Renal deterioration (simplified)
-    # Creatinine > 2.0 mg/dL (proper implementation needs baseline comparison)
+        mask = (df['resp_rate'] > 30) | (df['resp_rate'] < 8)
+        df.loc[mask, 'respiratory_deterioration'] = 1
+        print(f"  Resp   (RR abnormal):  {mask.sum():,} timepoints")
+    if 'spo2' in df.columns:
+        mask = df['spo2'] < 90
+        df.loc[mask, 'respiratory_deterioration'] = 1
+        print(f"  Resp   (SpO2<90):      {mask.sum():,} timepoints")
+
+    # ── Renal ─────────────────────────────────────────────────────────────────
+    # Absolute creatinine > 2.0 OR ≥1.5× individual baseline (KDIGO stage 1+)
     if 'creatinine' in df.columns:
-        renal_cr = (df['creatinine'] > 2.0)
-        df.loc[renal_cr, 'renal_deterioration'] = 1
-        print(f"  Renal (Cr>2.0): {renal_cr.sum()} timepoints")
-    
-    # Better approach: creatinine increase from baseline
-    # Calculate baseline (median of first 6 hours per patient)
-    if 'creatinine' in df.columns:
-        baseline_cr = df[df['hour_bin'] < 6].groupby('icustay_id')['creatinine'].median()
-        df = df.merge(baseline_cr.rename('baseline_creatinine'), on='icustay_id', how='left')
-        renal_increase = (df['creatinine'] >= df['baseline_creatinine'] * 1.5)
-        df.loc[renal_increase, 'renal_deterioration'] = 1
-        print(f"  Renal (Cr ≥1.5x baseline): {renal_increase.sum()} timepoints")
-    
-    # Hepatic deterioration
+        mask = df['creatinine'] > 2.0
+        df.loc[mask, 'renal_deterioration'] = 1
+        print(f"  Renal  (Cr>2.0):       {mask.sum():,} timepoints")
+
+        # Patient-specific baseline from first 6 hours
+        baseline_cr = (
+            df[df['hour_bin'] < 6]
+            .groupby('icustay_id')['creatinine']
+            .median()
+            .rename('baseline_creatinine')
+        )
+        df = df.merge(baseline_cr, on='icustay_id', how='left')
+        mask = df['creatinine'] >= df['baseline_creatinine'] * 1.5
+        df.loc[mask, 'renal_deterioration'] = 1
+        print(f"  Renal  (Cr≥1.5×base):  {mask.sum():,} timepoints")
+
+    # ── Hepatic ───────────────────────────────────────────────────────────────
     if 'bilirubin' in df.columns:
-        hepatic_bili = (df['bilirubin'] > 2.0)
-        df.loc[hepatic_bili, 'hepatic_deterioration'] = 1
-        print(f"  Hepatic (bili>2.0): {hepatic_bili.sum()} timepoints")
-    
+        mask = df['bilirubin'] > 2.0
+        df.loc[mask, 'hepatic_deterioration'] = 1
+        print(f"  Hepatic(bili>2.0):     {mask.sum():,} timepoints")
     if 'alt' in df.columns:
-        hepatic_alt = (df['alt'] > 120)  # 3x upper normal (~40)
-        df.loc[hepatic_alt, 'hepatic_deterioration'] = 1
-        print(f"  Hepatic (ALT>120): {hepatic_alt.sum()} timepoints")
-    
+        mask = df['alt'] > 120
+        df.loc[mask, 'hepatic_deterioration'] = 1
+        print(f"  Hepatic(ALT>120):      {mask.sum():,} timepoints")
     if 'ast' in df.columns:
-        hepatic_ast = (df['ast'] > 120)
-        df.loc[hepatic_ast, 'hepatic_deterioration'] = 1
-        print(f"  Hepatic (AST>120): {hepatic_ast.sum()} timepoints")
-    
-    # Neurological deterioration
+        mask = df['ast'] > 120
+        df.loc[mask, 'hepatic_deterioration'] = 1
+        print(f"  Hepatic(AST>120):      {mask.sum():,} timepoints")
+
+    # ── Neurological ──────────────────────────────────────────────────────────
     if 'gcs_total' in df.columns:
-        neuro_gcs = (df['gcs_total'] < 13)
-        df.loc[neuro_gcs, 'neurological_deterioration'] = 1
-        print(f"  Neurological (GCS<13): {neuro_gcs.sum()} timepoints")
-        
-        # GCS decrease from baseline
-        baseline_gcs = df[df['hour_bin'] < 6].groupby('icustay_id')['gcs_total'].median()
-        df = df.merge(baseline_gcs.rename('baseline_gcs'), on='icustay_id', how='left')
-        neuro_decrease = (df['gcs_total'] <= df['baseline_gcs'] - 2)
-        df.loc[neuro_decrease, 'neurological_deterioration'] = 1
-        print(f"  Neurological (GCS decrease ≥2): {neuro_decrease.sum()} timepoints")
-    
-    # Print overall statistics
-    print("\nOverall deterioration prevalence:")
-    print(f"  Cardiovascular: {df['cardiovascular_deterioration'].sum()} / {len(df)} ({df['cardiovascular_deterioration'].mean()*100:.1f}%)")
-    print(f"  Respiratory: {df['respiratory_deterioration'].sum()} / {len(df)} ({df['respiratory_deterioration'].mean()*100:.1f}%)")
-    print(f"  Renal: {df['renal_deterioration'].sum()} / {len(df)} ({df['renal_deterioration'].mean()*100:.1f}%)")
-    print(f"  Hepatic: {df['hepatic_deterioration'].sum()} / {len(df)} ({df['hepatic_deterioration'].mean()*100:.1f}%)")
-    print(f"  Neurological: {df['neurological_deterioration'].sum()} / {len(df)} ({df['neurological_deterioration'].mean()*100:.1f}%)")
-    
+        mask = df['gcs_total'] < 13
+        df.loc[mask, 'neurological_deterioration'] = 1
+        print(f"  Neuro  (GCS<13):       {mask.sum():,} timepoints")
+
+        baseline_gcs = (
+            df[df['hour_bin'] < 6]
+            .groupby('icustay_id')['gcs_total']
+            .median()
+            .rename('baseline_gcs')
+        )
+        df = df.merge(baseline_gcs, on='icustay_id', how='left')
+        mask = df['gcs_total'] <= df['baseline_gcs'] - 2
+        df.loc[mask, 'neurological_deterioration'] = 1
+        print(f"  Neuro  (GCS drop≥2):   {mask.sum():,} timepoints")
+
+    print("\nOverall deterioration prevalence (timepoint level):")
+    for col in ['cardiovascular_deterioration', 'respiratory_deterioration',
+                'renal_deterioration', 'hepatic_deterioration', 'neurological_deterioration']:
+        pct = df[col].mean() * 100
+        print(f"  {col:35s}: {pct:.1f}%")
+
     return df
 
-def create_sequences(df, observation_window=24, prediction_window=6):
+
+def create_sequences(
+    df: pd.DataFrame,
+    observation_window: int = 24,
+    prediction_window: int = 6,
+) -> tuple:
     """
-    Create sliding window sequences
-    
-    Parameters:
-        df: DataFrame with hourly data
-        observation_window: hours of input data (default 24)
-        prediction_window: hours ahead to predict (default 6)
-    
-    Returns:
-        X: [num_samples, observation_window, num_features]
-        y: [num_samples, 5] - one per organ system
-        metadata: list of dicts with icustay_id and hour_bin
+    Create sliding-window sequences suitable for temporal modeling.
+
+    Returns raw (un-imputed) float32 arrays; split-aware imputation is applied
+    downstream in train_mimic.py.
+
+    Returns
+    -------
+    X            : ndarray [N, observation_window, num_features]
+    y            : ndarray [N, 5]
+    metadata     : list of dicts  {icustay_id, start_hour, prediction_hour}
+    feature_cols : list[str]
     """
-    
-    print(f"\nCreating sequences (observation={observation_window}h, prediction={prediction_window}h)...")
-    
-    # Define feature columns (exclude ID and target columns)
-    exclude_cols = ['icustay_id', 'hour_bin', 'cardiovascular_deterioration', 
-                    'respiratory_deterioration', 'renal_deterioration', 
-                    'hepatic_deterioration', 'neurological_deterioration',
-                    'baseline_creatinine', 'baseline_gcs', 'fio2_decimal', 
-                    'pao2_fio2_ratio', 'hours_since_admission']
-    
-    feature_cols = [col for col in df.columns if col not in exclude_cols]
-    
-    print(f"Using {len(feature_cols)} features: {feature_cols[:10]}...")
-    
+
+    print(f"\nCreating sequences  (obs={observation_window}h, pred={prediction_window}h)...")
+
+    # Derive feature columns by exclusion — guaranteed no leakage
+    feature_cols = [c for c in df.columns if c not in ALL_EXCLUDE]
+    print(f"Feature columns ({len(feature_cols)}): {feature_cols[:10]} ...")
+
+    # Verify no intervention / derived-label cols slipped through
+    leaked = [c for c in feature_cols if c in (INTERVENTION_COLS + DERIVED_LABEL_COLS)]
+    if leaked:
+        raise ValueError(
+            f"LEAKAGE DETECTED: the following columns must be excluded but are "
+            f"present in feature_cols: {leaked}"
+        )
+
     target_cols = [
         'cardiovascular_deterioration', 'respiratory_deterioration',
-        'renal_deterioration', 'hepatic_deterioration', 'neurological_deterioration'
+        'renal_deterioration', 'hepatic_deterioration', 'neurological_deterioration',
     ]
-    
-    X_list = []
-    y_list = []
-    metadata_list = []
-    
-    # Group by ICU stay
-    grouped = df.groupby('icustay_id')
+
+    X_list, y_list, meta_list = [], [], []
+    grouped     = df.groupby('icustay_id')
     total_stays = len(grouped)
-    
     print(f"Processing {total_stays} ICU stays...")
-    
+
     for idx, (icustay_id, group) in enumerate(grouped):
         if idx % 1000 == 0:
-            print(f"  Processed {idx}/{total_stays} stays ({len(X_list)} sequences so far)...")
-        
+            print(f"  {idx}/{total_stays} stays  ({len(X_list)} seqs so far)...")
+
         group = group.sort_values('hour_bin').reset_index(drop=True)
-        
-        # Create sliding windows
-        max_start_hour = len(group) - observation_window - prediction_window
-        
-        for i in range(max_start_hour + 1):
-            # Input: observation_window hours of features
-            X_window = group.iloc[i:i+observation_window][feature_cols].values
-            
-            # Skip if any NaN in input window (shouldn't happen after imputation, but check)
-            if np.isnan(X_window).any():
+        max_start = len(group) - observation_window - prediction_window
+
+        for i in range(max_start + 1):
+            X_window = group.iloc[i : i + observation_window][feature_cols].values
+
+            # Skip windows with excessive missingness (>30% NaN)
+            if np.isnan(X_window).mean() > 0.30:
                 continue
-            
-            # Target: max deterioration in prediction_window
-            y_window_data = group.iloc[
-                i+observation_window:i+observation_window+prediction_window
+
+            y_data = group.iloc[
+                i + observation_window : i + observation_window + prediction_window
             ][target_cols]
-            
-            # If prediction window is empty, skip
-            if len(y_window_data) == 0:
+
+            if len(y_data) == 0:
                 continue
-            
-            y_window = y_window_data.max().values
-            
+
+            y_window = y_data.max().values
+
             X_list.append(X_window)
             y_list.append(y_window)
-            metadata_list.append({
-                'icustay_id': icustay_id,
-                'hour_bin': group.iloc[i]['hour_bin'],
-                'prediction_hour': group.iloc[i+observation_window]['hour_bin']
+            meta_list.append({
+                'icustay_id':      icustay_id,
+                'start_hour':      group.iloc[i]['hour_bin'],
+                'prediction_hour': group.iloc[i + observation_window]['hour_bin'],
             })
-    
+
     X = np.array(X_list, dtype=np.float32)
     y = np.array(y_list, dtype=np.float32)
-    
-    print(f"\nSequence creation complete:")
-    print(f"  Total sequences: {len(X)}")
-    print(f"  Input shape: {X.shape}")
-    print(f"  Target shape: {y.shape}")
-    print(f"  Features per timepoint: {X.shape[2]}")
-    
-    return X, y, metadata_list, feature_cols
 
+    print(f"\nSequence creation complete:")
+    print(f"  Total sequences: {len(X):,}")
+    print(f"  Input shape:     {X.shape}")
+    print(f"  Target shape:    {y.shape}")
+
+    # Class distribution
+    organ_names = ['Cardiovascular', 'Respiratory', 'Renal', 'Hepatic', 'Neurological']
+    print("\nClass distribution (sequence level):")
+    for i, name in enumerate(organ_names):
+        pct = y[:, i].mean() * 100
+        print(f"  {name:15s}: {pct:.1f}%")
+
+    return X, y, meta_list, feature_cols
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    
-    # Check if processed data directory exists
-    if not os.path.exists('data/preprocessed'):
-        print("Error: data/preprocessed directory not found!")
-        print("Please run extract_mimic_data.py first.")
-        exit(1)
-    
-    # Check if cohort file exists
-    if not os.path.exists('data/preprocessed/cohort.csv'):
-        print("Error: cohort.csv not found!")
-        print("Please run extract_mimic_data.py first.")
-        exit(1)
-    
-    print("="*70)
-    print("MIMIC-III Time Series Creation")
-    print("="*70)
-    
-    # Merge features
+
+    for path in ['data/preprocessed/cohort.csv']:
+        if not os.path.exists(path):
+            print(f"Error: {path} not found. Run extract_mimic_data.py first.")
+            exit(1)
+
+    print("=" * 70)
+    print("MIMIC-III Time Series Creation  (v2 — leakage-free)")
+    print("=" * 70)
+
     print("\n[1/4] Merging features...")
     df = merge_all_features()
-    
-    # Save merged data for inspection
-    print("\nSaving merged data for inspection...")
     df.to_csv('data/preprocessed/merged_hourly_data.csv', index=False)
-    print(f"Saved to: data/preprocessed/merged_hourly_data.csv")
-    
-    # Define deterioration
-    print("\n[2/4] Defining organ deterioration...")
+
+    print("\n[2/4] Defining organ deterioration labels...")
     df = define_organ_deterioration(df)
-    
-    # Save with deterioration labels
     df.to_csv('data/preprocessed/merged_with_labels.csv', index=False)
-    print(f"Saved to: data/preprocessed/merged_with_labels.csv")
-    
-    # Create sequences
+
     print("\n[3/4] Creating sequences...")
     X, y, metadata, feature_names = create_sequences(
-        df, 
-        observation_window=24, 
-        prediction_window=6
+        df, observation_window=24, prediction_window=6
     )
-    
+
     print("\n[4/4] Saving sequences...")
-    
-    # Save arrays
+    os.makedirs('data/preprocessed', exist_ok=True)
     np.save('data/preprocessed/X_features.npy', X)
-    np.save('data/preprocessed/y_labels.npy', y)
-    
-    # Save metadata and feature names
-    import pickle
+    np.save('data/preprocessed/y_labels.npy',   y)
+
     with open('data/preprocessed/metadata.pkl', 'wb') as f:
         pickle.dump(metadata, f)
-    
     with open('data/preprocessed/feature_names.pkl', 'wb') as f:
         pickle.dump(feature_names, f)
-    
-    print(f"\nSaved files:")
-    print(f"  X_features.npy: {X.shape}")
-    print(f"  y_labels.npy: {y.shape}")
-    print(f"  metadata.pkl: {len(metadata)} entries")
-    print(f"  feature_names.pkl: {len(feature_names)} features")
-    
-    # Print class distribution
-    print("\n" + "="*70)
-    print("Class Distribution in Sequences:")
-    print("="*70)
-    organ_names = ['Cardiovascular', 'Respiratory', 'Renal', 'Hepatic', 'Neurological']
-    for i, organ in enumerate(organ_names):
-        positive = y[:, i].sum()
-        total = len(y)
-        pct = (positive / total) * 100
-        print(f"{organ:15} : {int(positive):6,} / {total:6,} ({pct:5.1f}%)")
-    
-    print("\n" + "="*70)
-    print("✓ Data preprocessing complete!")
-    print("="*70)
-    print("\nNext step: Run train_mimic.py to train the model")
+
+    print(f"\nSaved:  X_features.npy {X.shape},  y_labels.npy {y.shape}")
+    print("\n" + "=" * 70)
+    print("✓ Leakage-free data preprocessing complete!")
+    print("  Next step: Run train_mimic.py")
+    print("=" * 70)

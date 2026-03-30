@@ -272,8 +272,7 @@ class MultiOrganPredictionModule(pl.LightningModule):
                 optimizer,
                 mode='min',
                 factor=0.5,
-                patience=self.config['training'].get('scheduler_patience', 5),
-                verbose=True
+                patience=self.config['training'].get('scheduler_patience', 5)
             )
             return {
                 'optimizer': optimizer,
@@ -320,19 +319,20 @@ def train_model(config: dict, data_path: str):
     )
     
     # Create dataloaders
+    use_gpu = torch.cuda.is_available()
     train_loader = DataLoader(
         train_dataset,
         batch_size=config['training']['batch_size'],
         shuffle=True,
-        num_workers=4,
-        pin_memory=True
+        num_workers=0,
+        pin_memory=use_gpu
     )
     val_loader = DataLoader(
         val_dataset,
         batch_size=config['training']['batch_size'],
         shuffle=False,
-        num_workers=4,
-        pin_memory=True
+        num_workers=0,
+        pin_memory=use_gpu
     )
     
     # Update config with actual input dimension
@@ -355,7 +355,6 @@ def train_model(config: dict, data_path: str):
         monitor='val_loss',
         patience=config['training']['early_stopping_patience'],
         mode='min',
-        verbose=True
     )
     
     # Logger
