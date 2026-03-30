@@ -1,0 +1,107 @@
+{
+    "data": {
+        "dataset": "mimic3",
+        "cohort": "icu_stays_48h",
+        "prediction_window": 6,
+        "observation_window": 24,
+        "time_step": 1,
+        "train_split": 0.7,
+        "val_split": 0.15,
+        "test_split": 0.15,
+        "random_seed": 42
+    },
+    "features": {
+        "vitals": [
+            "heart_rate",
+            "systolic_bp",
+            "diastolic_bp",
+            "mean_arterial_pressure",
+            "respiratory_rate",
+            "temperature",
+            "spo2"
+        ],
+        "labs": [
+            "creatinine",
+            "bilirubin",
+            "platelets",
+            "wbc",
+            "lactate",
+            "ph",
+            "pao2",
+            "pco2",
+            "gcs"
+        ],
+        "derived": [
+            "sofa_score",
+            "apache_ii_score",
+            "shock_index"
+        ],
+        "treatments": [
+            "vasopressor_use",
+            "mechanical_ventilation",
+            "renal_replacement_therapy"
+        ]
+    },
+    "target_organs": [
+        "cardiovascular",
+        "respiratory",
+        "renal",
+        "hepatic",
+        "neurological"
+    ],
+    "model": {
+        "name": "MultiOrganLSTM",
+        "input_dim": 26,
+        "hidden_dim": 256,
+        "num_layers": 3,
+        "bidirectional": true,
+        "dropout": 0.3,
+        "attention": true,
+        "attention_heads": 4,
+        "output_dim": 5
+    },
+    "training": {
+        "batch_size": 64,
+        "epochs": 20,
+        "learning_rate": 0.001,
+        "weight_decay": 0.0001,
+        "scheduler": "ReduceLROnPlateau",
+        "scheduler_patience": 5,
+        "early_stopping_patience": 15,
+        "gradient_clip": 1.0,
+        "loss": "weighted_bce",
+        "class_weights": "balanced",
+        "optimizer": "AdamW"
+    },
+    "metrics": [
+        "auroc",
+        "auprc",
+        "sensitivity",
+        "specificity",
+        "f1_score",
+        "early_warning_time"
+    ],
+    "explainability": {
+        "methods": [
+            "shap",
+            "attention_weights",
+            "gradient_attribution"
+        ],
+        "num_samples": 100
+    },
+    "experiment": {
+        "name": "multi_organ_prediction_v1",
+        "log_dir": "logs/",
+        "checkpoint_dir": "checkpoints/",
+        "results_dir": "results/",
+        "use_wandb": false,
+        "save_best_only": true
+    },
+    "clinical_thresholds": {
+        "cardiovascular": 0.5,
+        "respiratory": 0.5,
+        "renal": 0.5,
+        "hepatic": 0.5,
+        "neurological": 0.5
+    }
+}
