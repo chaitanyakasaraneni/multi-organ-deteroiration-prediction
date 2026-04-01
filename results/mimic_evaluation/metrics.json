@@ -1,0 +1,65 @@
+{
+  "cardiovascular_auroc": 0.915627,
+  "cardiovascular_auroc_ci": [
+    0.9143131095110696,
+    0.9169514324312628
+  ],
+  "cardiovascular_auprc": 0.911812,
+  "cardiovascular_sensitivity": 0.787932,
+  "cardiovascular_specificity": 0.879335,
+  "cardiovascular_ppv": 0.839956,
+  "cardiovascular_npv": 0.837637,
+  "cardiovascular_f1": 0.813113,
+  "cardiovascular_prevalence": 0.445593,
+  "respiratory_auroc": 0.750471,
+  "respiratory_auroc_ci": [
+    0.7471899169937951,
+    0.7540061615325584
+  ],
+  "respiratory_auprc": 0.472448,
+  "respiratory_sensitivity": 0.228558,
+  "respiratory_specificity": 0.977262,
+  "respiratory_ppv": 0.674542,
+  "respiratory_npv": 0.86002,
+  "respiratory_f1": 0.341429,
+  "respiratory_prevalence": 0.170943,
+  "renal_auroc": 0.95642,
+  "renal_auroc_ci": [
+    0.954995666428316,
+    0.957718212743533
+  ],
+  "renal_auprc": 0.927634,
+  "renal_sensitivity": 0.827665,
+  "renal_specificity": 0.972448,
+  "renal_ppv": 0.89896,
+  "renal_npv": 0.950131,
+  "renal_f1": 0.861841,
+  "renal_prevalence": 0.228497,
+  "hepatic_auroc": 0.995134,
+  "hepatic_auroc_ci": [
+    0.9947596948749047,
+    0.9954706351626489
+  ],
+  "hepatic_auprc": 0.984048,
+  "hepatic_sensitivity": 0.932564,
+  "hepatic_specificity": 0.989645,
+  "hepatic_ppv": 0.948306,
+  "hepatic_npv": 0.98631,
+  "hepatic_f1": 0.940369,
+  "hepatic_prevalence": 0.169225,
+  "neurological_auroc": 0.988892,
+  "neurological_auroc_ci": [
+    0.9882882652962824,
+    0.9894625518149888
+  ],
+  "neurological_auprc": 0.979822,
+  "neurological_sensitivity": 0.934363,
+  "neurological_specificity": 0.993482,
+  "neurological_ppv": 0.978575,
+  "neurological_npv": 0.979382,
+  "neurological_f1": 0.955958,
+  "neurological_prevalence": 0.241645,
+  "avg_auroc": 0.921309,
+  "avg_auprc": 0.855153,
+  "avg_f1": 0.782542
+}
