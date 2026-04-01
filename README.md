@@ -3,9 +3,7 @@
 ## Overview
 This repository contains the implementation of a deep learning-based early warning system for predicting multi-organ deterioration in ICU patients. The system leverages temporal clinical data to provide early detection of organ dysfunction across multiple systems (cardiovascular, respiratory, renal, hepatic, and neurological).
 
-![System Architecture](images/architecture.png)
-
-
+![Proposed System Architecture](images/architecture.png)
 
 ## System Architecture
 - **Input**: Time-series clinical data (vitals, lab values, treatments)
